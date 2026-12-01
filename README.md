@@ -1,83 +1,98 @@
-# 用量透镜 · Magpie Usage Lens
+<div align="center">
 
-独立安装在 AstrBot 中的 Magpie 用量查询插件。数据来自 Magpie 网关 `GET /v1/magpie/usage`，包括其记录的全部 Agent 和模型。费用沿用 Magpie 自己的模型价格、缓存计费和分时计费结果，金额单位为 USD。
+<img src="https://cdn.jsdelivr.net/gh/HoshimiSenya/astrbot_plugin_usage_lens@main/logo.png" width="120" alt="用量透镜 Logo">
 
-支持账号额度查询，直接读取 `GET /v1/magpie/quotas`，展示各账号及额度窗口的剩余比例、已用比例、重置时间和读取时间。
+# 用量透镜 · Usage Lens
 
-支持 AstrBot 内置插件可视化看板。进入 **插件 → 用量透镜 → Magpie 用量看板**，也可从左侧扩展功能打开。聊天命令同时可用。
+**把 Magpie 的用量与账号额度渲染成图片，内容未变化时复用缓存图片**
 
-## 可视化看板
+[![AstrBot](https://img.shields.io/badge/AstrBot-%E2%89%A54.29.4-5865f2?style=flat-square)](https://github.com/AstrBotDevs/AstrBot)
+[![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat-square)](https://www.python.org/)
+[![License](https://img.shields.io/badge/license-AGPL--3.0-3b82f6?style=flat-square)](LICENSE)
 
-- 各账号额度卡片：独立窗口进度条、剩余与已用比例、重置时间及倒计时，展开查看全部窗口。
-- 今天、近 7 天、近 30 天用量，费用、调用次数、含缓存 Token 和缓存命中率。
-- 可切换 Token / 费用的交互趋势，模型费用分布和可搜索模型明细。
-- 手动刷新、每分钟自动更新、账号搜索，跟随 AstrBot 深浅主题并适配窄屏。
+</div>
 
-页面使用 `views/overview/` 和 AstrBot 自动注入的 `AstrBotPluginView` bridge。网关密钥保留在后端；可视化接口验证 Dashboard 管理员身份，返回显示所需字段并遮罩账号邮箱。无需独立启动 Web 服务。
+![用量报告](https://cdn.jsdelivr.net/gh/HoshimiSenya/astrbot_plugin_usage_lens@main/docs/preview.png)
 
-## 安装与升级
+## ✨ 特性
 
-在 AstrBot 的 **插件管理 → 从链接安装** 中填写：
+- 🖼 **图文双模**：`/用量`、`/用量趋势`、`/额度` 默认返回图片，可切换纯文本
+- 🧩 **渲染降级**：Pillow 或中文字体缺失、绘制异常时自动回退文本，不影响取数
+- ⚡ **指纹缓存**：数据与上次完全一致时直接复用已渲染的 PNG，不重复绘制
+- 📊 **构成拆解**：未缓存输入、缓存读取、缓存写入、输出四段堆叠，占比一眼可见
+- 📈 **趋势图像**：近 7 个自然日堆叠柱状图，每日标注缓存命中率
+- 🎨 **额度分色**：剩余比例越低进度条越偏红，5 小时 / 7 天 / 月度窗口分别展示
+- 🔒 **口径一致**：图文读取同一份推导结果，不出现「图上 37%、文字 72%」
 
-```text
-https://github.com/lrony22/astrbot_plugin_usage_lens
+## 🚀 安装
+
+### 方式一：插件市场（推荐）
+
+在 AstrBot 管理面板 → **插件** → **插件市场**，搜索 **“用量透镜”** 并安装。
+
+### 方式二：手动安装
+
+```bash
+cd AstrBot/data/plugins
+git clone https://github.com/HoshimiSenya/astrbot_plugin_usage_lens
+pip install -r astrbot_plugin_usage_lens/requirements.txt
 ```
 
-也可下载 [源码 ZIP](https://github.com/lrony22/astrbot_plugin_usage_lens/archive/refs/heads/main.zip) 后上传安装。更新时使用插件管理中的更新按钮，保留原有配置。
+重启 AstrBot，然后在管理面板启用插件。
 
-需要 AstrBot >= 4.29.4 且 < 5，安装版本须提供内置插件页面和 `astrbot.api.web` API；Magpie 须提供 `/v1/magpie/usage` 和 `/v1/magpie/quotas`。使用 AstrBot 已有的 HTTPX 和 Pillow 依赖，无需额外服务或前端构建。
+> 插件要求 **AstrBot ≥ 4.29.4 且 < 5**，需要宿主提供内置插件页面与 `astrbot.api.web`。  
+> 图片渲染依赖 Pillow（AstrBot 自带）；服务器需安装中文字体（如 `fonts-noto-cjk`），否则自动以文字输出。  
+> Magpie 须提供 `/v1/magpie/usage` 与 `/v1/magpie/quotas`。
 
-查询范围统一为 Magpie 全局，用量和额度命令均要求 AstrBot 管理员。`/用量 7 全局` 等写法也可用。
-
-## 配置
-
-| 配置 | 默认 | 说明 |
-| --- | --- | --- |
-| `magpie_url` | `http://127.0.0.1:3425` | 网关根地址，不带 `/v1` |
-| `magpie_api_key` | `magpie` | 网关密钥，配置面板遮罩显示 |
-| `timeout_seconds` | `15` | 请求超时秒数 |
-
-Magpie 和 AstrBot 在同一台电脑时默认配置即可。AstrBot 在 Docker 中运行时，需要填写它实际能访问的 Magpie 主机地址。连接远程 Magpie 时，使用已开启共享的网关和允许读取全局用量的密钥；受模型、账号或预算限制的密钥可能无法读取全局汇总。
-
-费用直接显示接口返回的 USD 估算。
-
-## 命令
+## 💬 使用
 
 | 命令 | 功能 |
 | --- | --- |
-| `/用量` | Magpie 今日调用次数、Token、缓存命中率、费用及模型排行 |
-| `/用量 7` | Magpie 近 7 个自然日汇总 |
-| `/用量 30` | Magpie 近 30 个自然日汇总 |
-| `/用量趋势` | Magpie 近 7 天堆叠柱状图和每日明细 |
+| `/用量` | 今日调用次数、Token、缓存命中率、费用与模型排行 |
+| `/用量 7` | 近 7 个自然日汇总 |
+| `/用量趋势` | 近 7 天堆叠柱状图与每日明细 |
 | `/额度` | 全部账号的剩余额度、已用比例、重置时间 |
-| `/额度 codex` | 筛选厂商或账号关键词，也可用账号名称、邮箱片段 |
+| `/额度 codex` | 按厂商或账号关键词筛选 |
 | `/用量帮助` | 查看说明 |
 
-英文别名为 `/usage`、`/usage_trend`、`/usage_help`。天数支持 1–30，也可填写 `今天`、`7天`、`30天`。
+英文别名为 `/usage`、`/usage_trend`、`/usage_help`；额度另有 `/账号额度`、`/magpie_quota` 别名。天数支持 1–30，也可填写 `今天`、`7天`、`30天`。
 
-额度命令另有 `/账号额度`、`/magpie_quota` 别名，均仅限 AstrBot 管理员。账号邮箱在输出中遮罩显示；筛选使用原始账号字段。
+用量与额度命令均仅限 AstrBot 管理员。账号邮箱在图片与文字中均遮罩显示。
 
-## 账号额度
+## ⚙️ 配置
 
-- 逐个展示 Magpie 返回的账号和窗口，例如 5 小时、7 天、月度和模型专属额度，不将不同窗口合并成一个比例。
-- 重置时间统一转换为北京时间，并显示剩余时间；已到期的时间标注等待 Magpie 更新。
-- 供应商返回积分上限及用量时显示实际剩余数量；钱包余额、仅文字额度和不限额窗口分别展示，不将其默认百分比当成真实使用比例。
-- `readAt` 表示额度实际读取时间，`asOf` 表示历史读数；查询错误与历史读数会明确显示。缺失字段标为未提供。
-- 使用现有网关地址和密钥，无需额外配置。查询只读取额度，不切换账号、不使用额度重置次数。
-- 账号查询出错时仅显示固定提示，错误原文留在 Magpie 中查看，避免将其中的个人信息或凭证转发到聊天和看板。
+| 配置项 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `magpie_url` | string | `http://127.0.0.1:3425` | 网关根地址，不带 `/v1` |
+| `magpie_api_key` | string | `magpie` | 网关密钥，配置面板遮罩显示 |
+| `timeout_seconds` | int | `15` | 请求超时秒数 |
+| `output_mode` | string | `image` | 聊天输出模式：image / text |
+| `image_cache` | bool | `true` | 内容未变化时复用上次渲染的图片 |
+| `cache_max_mb` | int | `32` | 图片缓存上限，按最久未使用淘汰；0 为不限制 |
+| `cache_ttl_hours` | int | `168` | 图片缓存有效期；0 为不过期 |
+| `render_scale` | int | `2` | 图片超采样倍数，1–4 |
 
-## 统计口径
+## 📝 说明
 
-- 预设的今天、7 天和 30 天按 Magpie 服务器本地自然日统计，并展示接口时区。其他天数根据北京时间日期构建 Magpie 自定义日期范围。
-- Magpie 的 `input` 不包含缓存读取和缓存写入。报告同时展示其原有的非缓存 Token 口径，以及加上缓存读写的总 Token；趋势图采用含缓存总量。
-- 缓存命中率 = 缓存读取 ÷（未缓存输入 + 缓存读取 + 缓存写入 − 缓存状态未知的输入）。未知部分按 Magpie 返回值排除；分母为零显示 `—`。
-- 直接使用 Magpie 返回的 `cost`，不再次计算模型单价。未定价次数按 `unpriced` 展示。订阅模型的标价折算也属于估算金额。
-- 无记录日期补零；今天截至查询时刻。图例依次为未缓存输入、缓存读取、缓存写入、输出。
-- 接口拒绝访问、超时或断开连接时返回连接错误，不使用本机统计替代。
-- 查询只读用量接口，不调用模型。趋势 PNG 在本机 AstrBot 临时目录生成。
+- **缓存指纹**由推导后的展示事实、图片种类、渲染参数与样式版本共同决定；指纹相同直接复用已渲染的 PNG，数据或配置任一变化即重新绘制。
+- **缓存目录**位于 AstrBot 的 `plugin_data/astrbot_plugin_usage_lens/image_cache`，升级插件不会丢失；插件停用时清理一次过期图片。
+- **图文一致**由结构保证：文字与图片都从同一份事实推导结果取值，不存在两套独立的计算。
+- **统计口径**：预设的今天 / 7 天 / 30 天按 Magpie 服务器本地自然日统计并展示接口时区；Magpie 的 `input` 不含缓存读写，报告同时给出两种口径。
+- **缓存命中率** = 缓存读取 ÷（未缓存输入 + 缓存读取 + 缓存写入 − 缓存状态未知的输入），分母为零显示 `—`。
+- **费用**直接使用 Magpie 返回的 `cost`，不二次定价；未定价调用标注「部分」。
+- **额度窗口**按 Magpie 原样逐窗展示，不合并成一个比例；不限额、纯文字额度、钱包余额分别呈现。
+- 图片内不放插件署名与生成时间，底部只保留数据口径说明。
 
 接口及字段依据：[Magpie 网关用量接口](https://github.com/yetone/magpie/blob/main/internal/gateway/usage_api.go)、[用量字段和费用定义](https://github.com/yetone/magpie/blob/main/internal/usage/usage.go)。
 
-## 开源许可
+## 🧪 测试
 
-作者：[lrony22](https://github.com/lrony22)。本插件以 [AGPL-3.0](LICENSE) 发布。
+```bash
+python -m unittest discover -s astrbot_plugin_usage_lens/tests -t .
+```
+
+覆盖图片渲染、趋势图、空状态、缓存命中与失效、额度窗口语义，以及图片优先与文本回退的分发逻辑（使用最小 AstrBot 桩，无需宿主运行环境）。
+
+## 📄 许可证
+
+[AGPL-3.0](LICENSE)

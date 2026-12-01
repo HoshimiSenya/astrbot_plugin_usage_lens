@@ -3,7 +3,6 @@
 import asyncio
 from datetime import datetime
 from pathlib import Path
-from uuid import uuid4
 
 import httpx
 
@@ -11,11 +10,12 @@ from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.star import Context, Star
 from astrbot.api.web import error_response, json_response, request
-from astrbot.core.utils.astrbot_path import get_astrbot_temp_path
 
-from .chart import render_trend
-from .quotas import collect_quotas, format_quotas
-from .stats import CN_TIME, collect_usage, format_report
+from .cache import ImageCache
+from .insight import quota_facts, usage_facts
+from .quotas import collect_quotas, format_quota_facts
+from .stats import CN_TIME, collect_usage
+from .text import format_usage_facts
 
 HELP = """用量透镜 · Usage Lens
 /用量 [天数] — Magpie Token、缓存命中率、费用和模型排行
@@ -26,7 +26,56 @@ HELP = """用量透镜 · Usage Lens
 数据来自 Magpie 网关，覆盖其全部 Agent；用量和额度查询仅限 AstrBot 管理员。
 天数支持 1–30，也可填写 今天、7天、30天。
 费用直接使用 Magpie 返回的美元估算。
-缓存命中率 = 缓存读取 ÷ 全部已知缓存状态的输入。"""
+缓存命中率 = 缓存读取 ÷ 全部已知缓存状态的输入。
+默认返回图片，可在插件配置中改为纯文本。"""
+
+DEFAULT_CACHE_MAX_MB = 32
+DEFAULT_CACHE_TTL_HOURS = 168
+DEFAULT_SCALE = 2
+LOG_PREFIX = "[用量透镜]"
+
+
+def _config_bool(config, key: str, default: bool) -> bool:
+    """读取布尔配置。AstrBot 的 WebUI 可能把值存成字符串，这里统一兜住。"""
+
+    value = config.get(key, default)
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on", "是", "开启"}
+    return bool(default if value is None else value)
+
+
+def _config_int(config, key: str, default: int) -> int:
+    """读取整数配置，非法值退回默认值。"""
+
+    try:
+        return int(config.get(key, default))
+    except (TypeError, ValueError):
+        return default
+
+
+def _config_str(config, key: str, default: str = "") -> str:
+    """读取字符串配置，None 视为默认值。"""
+
+    value = config.get(key, default)
+    return default if value is None else str(value)
+
+
+def _plugin_data_dir() -> Path:
+    """插件自己的数据目录，用来缓存图片。
+
+    优先用 AstrBot 官方的 plugin_data 目录（升级/重装插件不会丢），
+    老版本没有这个工具函数时退回插件目录下的 data/。
+    """
+
+    try:
+        from astrbot.core.utils.astrbot_path import get_astrbot_plugin_data_path
+
+        base = Path(get_astrbot_plugin_data_path()) / "astrbot_plugin_usage_lens"
+    except Exception:  # noqa: BLE001 - 老版本 AstrBot 没有这个模块
+        base = Path(__file__).resolve().parent / "data"
+    return base / "image_cache"
 
 
 class UsageLens(Star):
@@ -41,6 +90,22 @@ class UsageLens(Star):
         """
         super().__init__(context)
         self.config = config
+
+        self.image_cache = ImageCache(
+            _plugin_data_dir(),
+            enabled=_config_bool(config, "image_cache", True),
+            max_bytes=max(0, _config_int(config, "cache_max_mb", DEFAULT_CACHE_MAX_MB))
+            * 1024
+            * 1024,
+            ttl_hours=float(
+                max(0, _config_int(config, "cache_ttl_hours", DEFAULT_CACHE_TTL_HOURS))
+            ),
+        )
+        # 渲染依赖 Pillow 与中文字体，两者都可能在精简系统上缺失。
+        # 先探一次，缺了就整场走文字，避免每次命令都抛异常刷日志。
+        self._render_available = self._probe_render()
+        if not self._render_available:
+            logger.warning(f"{LOG_PREFIX} Pillow 或中文字体不可用，将以文字模式输出")
 
     async def initialize(self):
         """Register authenticated endpoints used by the built-in plugin view."""
@@ -155,6 +220,8 @@ class UsageLens(Star):
             headers={"Cache-Control": "no-store"},
         )
 
+    # ────────────────────────── 命令 ──────────────────────────
+
     @filter.command("用量", alias={"usage"})
     async def usage(
         self, event: AstrMessageEvent, days: str = "1", scope: str = "全局"
@@ -179,7 +246,7 @@ class UsageLens(Star):
 
     @filter.command("用量趋势", alias={"usage_trend"})
     async def trend(self, event: AstrMessageEvent, scope: str = "全局"):
-        """Show seven local calendar days as text and a stacked bar chart.
+        """Show seven local calendar days as a stacked bar chart.
 
         Args:
             event: Incoming chat command.
@@ -216,7 +283,6 @@ class UsageLens(Star):
                 api_key=str(self.config.get("magpie_api_key", "magpie")).strip(),
                 timeout=float(self.config.get("timeout_seconds", 15)),
             )
-            text = format_quotas(accounts, keyword)
         except ValueError as exc:
             yield event.plain_result(str(exc))
             return
@@ -231,12 +297,23 @@ class UsageLens(Star):
                 text = "Magpie 额度接口不存在，请检查网关根地址及 Magpie 版本。"
             else:
                 text = f"Magpie 额度接口返回 HTTP {status}。"
+            yield event.plain_result(text)
+            return
         except httpx.RequestError:
-            text = "连接 Magpie 失败，请检查插件中的网关地址。"
+            yield event.plain_result("连接 Magpie 失败，请检查插件中的网关地址。")
+            return
         except Exception:
             logger.exception("Usage Lens failed to read Magpie account quotas")
-            text = "读取 Magpie 账号额度失败，请查看插件日志。"
-        yield event.plain_result(text)
+            yield event.plain_result("读取 Magpie 账号额度失败，请查看插件日志。")
+            return
+
+        facts = quota_facts(accounts, keyword)
+        async for result in self._deliver(
+            event, "quotas", facts, format_quota_facts(facts)
+        ):
+            yield result
+
+    # ────────────────────────── 输出 ──────────────────────────
 
     async def send_report(
         self, event: AstrMessageEvent, days: int, scope: str, trend: bool = False
@@ -290,15 +367,101 @@ class UsageLens(Star):
             yield event.plain_result("读取 Magpie 用量失败，请查看插件日志。")
             return
 
-        yield event.plain_result(format_report(report, trend))
-        if trend:
-            output = (
-                Path(get_astrbot_temp_path())
-                / "usage_lens"
-                / f"trend-{uuid4().hex}.png"
-            )
-            try:
-                await asyncio.to_thread(render_trend, report, output)
-                yield event.image_result(str(output))
-            except Exception:
-                logger.exception("Usage Lens failed to render the trend chart")
+        facts = usage_facts(report)
+        async for result in self._deliver(
+            event,
+            "trend" if trend else "usage",
+            facts,
+            format_usage_facts(facts, trend),
+            trend=trend,
+        ):
+            yield result
+
+    async def _deliver(self, event, kind: str, facts, text: str, trend: bool = False):
+        """图片优先，失败或关闭时回退文字。
+
+        用户永远拿得到结果：渲染出错只影响「有没有图」，不影响「有没有答案」。
+        """
+
+        wants_image = _config_str(self.config, "output_mode", "image").strip().lower() != "text"
+        if wants_image and self._render_available:
+            path = await self._render_cached(kind, facts, trend=trend)
+            if path is not None:
+                yield event.image_result(str(path))
+                return
+            logger.warning(f"{LOG_PREFIX} 图片渲染失败，本次改为文字输出")
+        yield event.plain_result(text)
+
+    async def _render_cached(self, kind: str, facts, *, trend: bool = False) -> Path | None:
+        """按内容指纹取图：命中就复用，没命中就渲染并写回缓存。"""
+
+        options = {"scale": self._scale(), "trend": bool(trend)}
+        fingerprint = self.image_cache.fingerprint(kind, facts, options=options)
+        cached = self.image_cache.lookup(fingerprint)
+        if cached is not None:
+            logger.debug(f"{LOG_PREFIX} 命中图片缓存，复用 {cached.name}")
+            return cached
+
+        try:
+            png = await asyncio.to_thread(self._render, kind, facts, trend, options["scale"])
+        except Exception:  # noqa: BLE001 - 渲染失败的兜底由调用方负责
+            logger.exception(f"{LOG_PREFIX} 渲染图片失败")
+            return None
+
+        stored = self.image_cache.store(fingerprint, png)
+        if stored is not None:
+            return stored
+
+        # 缓存写不进去（磁盘满/权限问题）时，仍然要能把图发出去：
+        # 换到系统临时目录再写一次，那是最后一道可写的地方。
+        try:
+            import tempfile
+
+            fd, temp_path = tempfile.mkstemp(prefix="astrbot_usage_lens_", suffix=".png")
+            import os
+
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(png)
+            return Path(temp_path)
+        except OSError:
+            logger.exception(f"{LOG_PREFIX} 图片写入失败")
+            return None
+
+    def _scale(self) -> int:
+        return min(4, max(1, _config_int(self.config, "render_scale", DEFAULT_SCALE)))
+
+    @staticmethod
+    def _render(kind: str, facts, trend: bool, scale: int) -> bytes:
+        """同步渲染入口，放到线程里跑，避免阻塞事件循环。"""
+
+        from .render_quotas import render_quotas
+        from .render_usage import render_usage
+
+        if kind == "quotas":
+            return render_quotas(facts, scale=scale)
+        return render_usage(facts, trend=trend, scale=scale)
+
+    def _probe_render(self) -> bool:
+        """探测 Pillow 与中文字体是否就绪。"""
+
+        try:
+            import PIL  # noqa: F401
+        except Exception:  # noqa: BLE001
+            return False
+        try:
+            from .fonts import find_cjk_font
+
+            find_cjk_font(False)
+            find_cjk_font(True)
+        except Exception as exc:  # noqa: BLE001 - 字体缺失属于可预期的降级场景
+            logger.info(f"{LOG_PREFIX} 未找到可用中文字体：{exc}")
+            return False
+        return True
+
+    async def terminate(self) -> None:
+        """插件被停用时顺手清一次缓存，别把过期图片一直留在磁盘上。"""
+
+        try:
+            self.image_cache.prune()
+        except Exception:  # noqa: BLE001 - 清理失败不影响卸载
+            logger.debug(f"{LOG_PREFIX} 退出时清理图片缓存失败", exc_info=True)

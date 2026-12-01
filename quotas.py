@@ -1,29 +1,31 @@
-"""Read Magpie account allowances and render their reset clocks."""
+"""读取 Magpie 账号额度，并把额度事实拼成中文文本。
+
+采集、事实推导、排版三层分开：图片渲染与这里的文字读同一份 facts。
+"""
 
 from datetime import datetime
-from math import isfinite
 
 import httpx
 
-from .stats import CN_TIME
+from .insight import QuotaFacts, quota_facts
 
 
 async def collect_quotas(
     base_url: str, api_key: str, timeout: float = 15
 ) -> list[dict]:
-    """Fetch the account, subscription, and wallet cards from Magpie.
+    """取回 Magpie 的账号、订阅与钱包卡片。
 
     Args:
-        base_url: Magpie gateway root URL, without a /v1 suffix.
-        api_key: Existing Magpie gateway key.
-        timeout: HTTP timeout in seconds.
+        base_url: Magpie 网关根地址，不带 /v1。
+        api_key: 现有的 Magpie 网关密钥。
+        timeout: HTTP 超时秒数。
 
     Returns:
-        Account quota cards returned by Magpie.
+        Magpie 返回的账号额度卡片。
 
     Raises:
-        ValueError: If the URL or response structure is invalid.
-        httpx.HTTPError: If the gateway is unavailable or refuses access.
+        ValueError: 地址或响应结构不合法。
+        httpx.HTTPError: 网关不可用或拒绝访问。
     """
     if not base_url.startswith(("http://", "https://")):
         raise ValueError("请配置 Magpie 网关根地址，例如 http://127.0.0.1:3425。")
@@ -49,143 +51,49 @@ async def collect_quotas(
 def format_quotas(
     accounts: list[dict], keyword: str = "", now: datetime | None = None
 ) -> str:
-    """Format per-account windows with percentages and Beijing reset times.
+    """格式化每个账号的额度窗口、百分比与北京时间的重置时刻。
 
     Args:
-        accounts: Magpie account, subscription, or wallet cards.
-        keyword: Optional case-insensitive provider or account substring.
-        now: Optional timezone-aware time for deterministic countdowns.
+        accounts: Magpie 的账号、订阅或钱包卡片。
+        keyword: 可选的关键词，大小写不敏感，匹配厂商或账号。
+        now: 可选的时间基准，便于测试固定倒计时。
 
     Returns:
-        A Chinese account report with masked email addresses.
+        账号邮箱已遮罩的中文额度报告。
     """
-    now = (now or datetime.now(CN_TIME)).astimezone(CN_TIME)
-    query = keyword.strip().casefold()
-    selected = [
-        item
-        for item in accounts
-        if not query
-        or any(
-            query in str(item.get(field, "")).casefold()
-            for field in ("provider", "name", "user", "alias", "plan")
-        )
-    ]
-    lines = [
-        f"Magpie 账号额度 · {len(selected)} 项",
-        f"查询时间：{now:%m-%d %H:%M:%S}（北京时间）",
-    ]
-    if not selected:
-        lines.append(
-            "未找到匹配账号，请使用 /额度 查看全部。"
-            if query
-            else "Magpie 暂无可查询的账号额度。"
-        )
+
+    return format_quota_facts(quota_facts(accounts, keyword, now=now))
+
+
+def format_quota_facts(facts: QuotaFacts) -> str:
+    """用已推导好的事实拼文字，与图片共享同一批字段。"""
+
+    lines = [facts.summary, facts.queried_at]
+    if facts.notice:
+        lines.append(facts.notice)
         return "\n".join(lines)
 
-    for index, account in enumerate(selected, 1):
-        name = str(
-            account.get("alias")
-            or account.get("name")
-            or account.get("provider")
-            or "未知账号"
-        )
-        user = str(account.get("user") or "")
-        # Account names can also be email addresses; mask both displayed fields.
-        labels = []
-        for value in (name, user):
-            if "@" in value:
-                local, domain = value.rsplit("@", 1)
-                value = f"{local[:2]}***@{domain}"
-            if value and value not in labels:
-                labels.append(value)
-        plan = account.get("plan")
-        title = f"{index}. {' · '.join(labels)}"
-        if plan:
-            title += f" [{plan}]"
+    for account in facts.accounts:
+        title = account.title
+        if account.plan:
+            title += f" [{account.plan}]"
         lines.extend(["", title])
-        if account.get("balance"):
-            lines.append(f"账户余额：{account['balance']}")
-        if account.get("error"):
-            lines.append("状态：账号额度读取失败，请在 Magpie 中查看详情。")
-        if account.get("readDeferred"):
-            lines.append("状态：Magpie 暂缓刷新，显示上次读数。")
+        if account.balance_text:
+            lines.append(f"账户余额：{account.balance_text}")
+        for notice in account.notices:
+            lines.append(f"状态：{notice}")
 
-        windows = account.get("windows") or []
-        for window in windows:
-            raw_name = str(window.get("name") or "额度窗口")
-            name = {"5 hours": "5 小时", "7 days": "7 天", "Month": "月度"}.get(
-                raw_name, raw_name
-            )
-            used = window.get("used")
-            remaining = window.get("remaining")
-            balance = window.get("balance")
-            unit = str(window.get("unit") or "")
-            if window.get("unlimited"):
-                status = "剩余不限额｜已用比例不适用"
-            elif balance is not None:
-                status = f"剩余 {balance:g} {unit}｜已用比例未提供"
-            elif window.get("text"):
-                status = f"额度 {window.get('display') or '未提供'}｜已用比例未提供"
-            else:
-                used_known = isinstance(used, (int, float)) and isfinite(used)
-                remaining_known = isinstance(remaining, (int, float)) and isfinite(
-                    remaining
-                )
-                if used_known and not remaining_known:
-                    remaining, remaining_known = max(0, 100 - used), True
-                if remaining_known and not used_known:
-                    used, used_known = max(0, 100 - remaining), True
-                status = (
-                    f"剩余 {remaining:g}%" if remaining_known else "剩余比例未提供"
-                ) + (f"｜已用 {used:g}%" if used_known else "｜已用比例未提供")
-                limit = window.get("limit")
-                amount = window.get("amount", 0)
-                if (
-                    isinstance(limit, (int, float))
-                    and limit > 0
-                    and isinstance(amount, (int, float))
-                ):
-                    status += f"（剩余 {max(0, limit - amount):g}/{limit:g} {unit}）"
-                elif window.get("display"):
-                    status += f"（{window['display']}）"
-            lines.append(f"{name}：{status}")
-
-            reset = window.get("resetsAt")
-            if reset:
-                try:
-                    reset_at = datetime.fromisoformat(str(reset).replace("Z", "+00:00"))
-                    if reset_at.tzinfo is None:
-                        raise ValueError("Reset time has no timezone")
-                    reset_at = reset_at.astimezone(CN_TIME)
-                    seconds = int((reset_at - now).total_seconds())
-                    if seconds <= 0:
-                        countdown = "时间已到，待 Magpie 更新"
-                    else:
-                        minutes = (seconds + 59) // 60
-                        days, minutes = divmod(minutes, 1440)
-                        hours, minutes = divmod(minutes, 60)
-                        countdown = (
-                            (f"{days}天" if days else "")
-                            + (f"{hours}小时" if hours else "")
-                            + (f"{minutes}分钟" if minutes else "")
-                            + "后"
-                        )
-                    lines.append(f"  重置：{reset_at:%m-%d %H:%M:%S}（{countdown}）")
-                except ValueError:
-                    lines.append("  重置：时间格式无法识别")
-            else:
+        for window in account.windows:
+            lines.append(f"{window.name}：{window.status}")
+            if window.reset_countdown:
+                lines.append(f"  重置：{window.reset_text}（{window.reset_countdown}）")
+            elif window.reset_text == "未提供":
                 lines.append("  重置：未提供")
-        if not windows and not account.get("balance"):
-            lines.append("剩余额度和已用比例：Magpie 未提供。")
+            else:
+                lines.append(f"  重置：{window.reset_text}")
 
-        read_at = account.get("asOf") or account.get("readAt")
-        if read_at:
-            try:
-                stamp = datetime.fromisoformat(str(read_at).replace("Z", "+00:00"))
-                if stamp.tzinfo is None:
-                    raise ValueError("Read time has no timezone")
-                label = "历史读数" if account.get("asOf") else "额度读取"
-                lines.append(f"{label}：{stamp.astimezone(CN_TIME):%m-%d %H:%M:%S}")
-            except ValueError:
-                pass
+        if account.empty_notice:
+            lines.append(account.empty_notice)
+        if account.read_label:
+            lines.append(account.read_label)
     return "\n".join(lines)

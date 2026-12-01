@@ -1,4 +1,7 @@
-"""Read Magpie's gateway usage summaries and preserve its pricing results."""
+"""读取 Magpie 网关的用量汇总，并把结果整理成可直接展示的数据。
+
+采集与格式化分开：collect_usage 只负责取数和校验，怎么排版交给 insight/stats。
+"""
 
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -10,13 +13,13 @@ TOKEN_FIELDS = ("input_other", "input_cached", "cache_write", "output")
 
 
 def normalize_totals(item: dict) -> dict:
-    """Map Magpie totals, chart points, and model groups to report fields.
+    """把 Magpie 的汇总、图表点、模型分组映射成报告字段。
 
     Args:
-        item: A Magpie summary, series point, or model group.
+        item: Magpie 的 summary、series 点或模型分组。
 
     Returns:
-        Token counters and Magpie's USD estimate without repricing.
+        Token 计数与 Magpie 自带的美元估算，不做二次定价。
     """
     return {
         "runs": int(item.get("calls", 0)),
@@ -37,21 +40,21 @@ async def collect_usage(
     timeout: float = 15,
     now: datetime | None = None,
 ) -> dict:
-    """Fetch a Magpie summary and collect its daily chart points.
+    """取一份 Magpie 汇总，并补齐每天的分桶。
 
     Args:
-        base_url: Magpie gateway root URL, without a /v1 suffix.
-        api_key: Gateway API key; empty for a local unauthenticated gateway.
-        days: Calendar day count including today, from 1 to 30.
-        timeout: HTTP timeout in seconds.
-        now: Optional timezone-aware report time for deterministic callers.
+        base_url: Magpie 网关根地址，不带 /v1。
+        api_key: 网关密钥；本地无鉴权网关留空。
+        days: 自然日天数，含今天，取值 1–30。
+        timeout: HTTP 超时秒数。
+        now: 可选的时间基准，便于测试固定结果。
 
     Returns:
-        Magpie's daily and model totals with its USD cost estimates.
+        Magpie 的每日与模型汇总，含其美元费用估算。
 
     Raises:
-        ValueError: If the period, URL, or API response is invalid.
-        httpx.HTTPError: If the gateway is unavailable or refuses the request.
+        ValueError: 天数、地址或响应结构不合法。
+        httpx.HTTPError: 网关不可用或拒绝访问。
     """
     if not 1 <= days <= 30:
         raise ValueError("查询天数须为 1–30。")
@@ -106,7 +109,7 @@ async def collect_usage(
         for index in range(days)
     ]
     by_date = {day["date"]: day for day in daily}
-    # Today can be returned in hourly buckets; fold them into the same day.
+    # 今天可能按小时返回，折进同一天。
     for point in payload["series"]:
         date = (
             datetime.fromisoformat(point["time"].replace("Z", "+00:00"))
@@ -138,81 +141,3 @@ async def collect_usage(
         "timezone": zone,
         "period": f"{start:%m-%d} 至 {now:%m-%d %H:%M}（Magpie 时区 {zone}）",
     }
-
-
-def format_report(report: dict, trend: bool = False) -> str:
-    """Format Magpie's token usage, weighted cache rate, and USD estimate.
-
-    Args:
-        report: Aggregated data returned by collect_usage.
-        trend: Whether to include daily rows instead of model details.
-
-    Returns:
-        A platform-neutral Chinese text report naming Magpie as its source.
-    """
-    totals = report["totals"]
-    input_tokens = (
-        totals["input_other"] + totals["input_cached"] + totals["cache_write"]
-    )
-    known_input = max(0, input_tokens - totals["cache_unknown"])
-    cache_rate = f"{totals['input_cached'] / known_input:.1%}" if known_input else "—"
-    lines = [
-        f"用量透镜 · {report['scope']}",
-        report["period"],
-        f"调用次数：{totals['runs']:,}",
-        f"Token（Magpie 口径，不含缓存）：{totals['input_other'] + totals['output']:,}",
-        f"含缓存总 Token：{input_tokens + totals['output']:,}",
-        f"输入：{input_tokens:,}（未缓存 {totals['input_other']:,}）",
-        f"缓存读取：{totals['input_cached']:,} / 写入：{totals['cache_write']:,}",
-        f"输出：{totals['output']:,}",
-        f"缓存命中率：{cache_rate}",
-    ]
-    priced_runs = totals["runs"] - totals["unpriced_runs"]
-    if priced_runs:
-        label = "已定价部分费用估算" if totals["unpriced_runs"] else "费用估算"
-        lines.append(f"{label}（Magpie）：USD {totals['cost']:.6f}")
-    else:
-        lines.append("费用估算：Magpie 暂无已定价数据")
-    if totals["unpriced_runs"]:
-        lines.append(f"Magpie 未定价：{totals['unpriced_runs']:,} 次调用。")
-    if totals["cache_unknown"]:
-        lines.append("缓存状态未知的输入已从命中率分母中排除。")
-    if not totals["runs"]:
-        lines.append("Magpie 本时段暂无用量记录。")
-
-    if trend:
-        lines.extend(["", "每日趋势（含缓存 Token / 缓存命中率 / 美元估算）"])
-        maximum = max(
-            sum(day[field] for field in TOKEN_FIELDS) for day in report["daily"]
-        )
-        for day in report["daily"]:
-            count = sum(day[field] for field in TOKEN_FIELDS)
-            bar = "█" * max(1, round(count / maximum * 10)) if count else "·"
-            known_input = max(
-                0,
-                day["input_other"]
-                + day["input_cached"]
-                + day["cache_write"]
-                - day["cache_unknown"],
-            )
-            hit = f"{day['input_cached'] / known_input:.0%}" if known_input else "—"
-            cost = (
-                f"USD {day['cost']:.6f}"
-                if day["runs"] > day["unpriced_runs"]
-                else "未定价"
-                if day["runs"]
-                else "—"
-            )
-            if day["unpriced_runs"] and day["runs"] > day["unpriced_runs"]:
-                cost += "（部分）"
-            lines.append(f"{day['date'][5:]} {bar} {count:,} / {hit} / {cost}")
-    elif report["models"]:
-        lines.extend(["", "模型用量（前 8 项，Token 含缓存）"])
-        for model in report["models"][:8]:
-            count = sum(model[field] for field in TOKEN_FIELDS)
-            cost = "未定价" if model["unpriced_runs"] else f"USD {model['cost']:.6f}"
-            lines.append(
-                f"{model['provider_id']} · {model['model']}\n"
-                f"  {model['runs']:,} 次 / {count:,} Token / {cost}"
-            )
-    return "\n".join(lines)

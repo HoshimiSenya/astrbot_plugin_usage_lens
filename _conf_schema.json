@@ -16,5 +16,60 @@
     "description": "查询超时（秒）",
     "type": "int",
     "default": 15
+  },
+  "output_mode": {
+    "type": "string",
+    "description": "聊天输出模式",
+    "hint": "图片模式把用量与额度渲染成图片发送；文字模式发送纯文本。渲染失败时自动回退成文字输出。",
+    "obvious_hint": true,
+    "default": "image",
+    "options": [
+      "image",
+      "text"
+    ],
+    "labels": [
+      "图片模式",
+      "文字模式"
+    ]
+  },
+  "image_cache": {
+    "type": "bool",
+    "description": "内容未变化时复用图片",
+    "hint": "数据与上次完全一致时直接复用上次渲染好的图片，不再重复渲染。关闭后每次都会重新出图。",
+    "obvious_hint": true,
+    "default": true
+  },
+  "cache_max_mb": {
+    "type": "int",
+    "description": "图片缓存上限 (MB)",
+    "hint": "缓存目录超过该大小时，按最后使用时间淘汰最旧的图片。设为 0 表示不限制容量。",
+    "default": 32,
+    "slider": {
+      "min": 0,
+      "max": 512,
+      "step": 8
+    }
+  },
+  "cache_ttl_hours": {
+    "type": "int",
+    "description": "图片缓存有效期 (小时)",
+    "hint": "超过该时间的缓存图片会在下次写入时清理。填 0 表示不按时间过期。",
+    "default": 168,
+    "slider": {
+      "min": 0,
+      "max": 720,
+      "step": 24
+    }
+  },
+  "render_scale": {
+    "type": "int",
+    "description": "图片超采样倍数",
+    "hint": "先按 N 倍尺寸绘制再缩回，字体会更干净；2 已经足够清晰，调大更慢更占内存。",
+    "default": 2,
+    "slider": {
+      "min": 1,
+      "max": 4,
+      "step": 1
+    }
   }
 }
