@@ -13,6 +13,7 @@ from astrbot.api.web import error_response, json_response, request
 
 from .cache import ImageCache
 from .insight import quota_facts, usage_facts
+from .media import MediaCache, image_markdown, upload_image
 from .quotas import collect_quotas, format_quota_facts
 from .stats import CN_TIME, collect_usage
 from .text import format_usage_facts
@@ -33,6 +34,13 @@ DEFAULT_CACHE_MAX_MB = 32
 DEFAULT_CACHE_TTL_HOURS = 168
 DEFAULT_SCALE = 2
 LOG_PREFIX = "[用量透镜]"
+
+# 原生支持 markdown 卡片的消息平台。QQ 官方机器人走 msg_type=2 通道，
+# 图片内联进 markdown 后按原尺寸展开，比发图片附件（缩略图）大得多。
+MARKDOWN_PLATFORMS = frozenset({"qq_official"})
+
+# QQ 素材引用缓存文件名，和图片缓存放同一个插件数据目录。
+MEDIA_CACHE_FILE = "media_cache.json"
 
 
 def _config_bool(config, key: str, default: bool) -> bool:
@@ -60,6 +68,28 @@ def _config_str(config, key: str, default: str = "") -> str:
 
     value = config.get(key, default)
     return default if value is None else str(value)
+
+
+def _png_size(png: bytes) -> tuple[int, int]:
+    """读 PNG 尺寸，用来给 markdown 图片写 #宽px #高px。"""
+
+    try:
+        import io
+
+        from PIL import Image
+
+        with Image.open(io.BytesIO(png)) as image:
+            return image.size
+    except Exception:  # noqa: BLE001 - 拿不到尺寸就用常见画布宽度兜底
+        return (1080, 1600)
+
+
+def _markdown_alt(kind: str, trend: bool) -> str:
+    """markdown 图片的替代文字，同时当作卡片标题。"""
+
+    if kind == "quotas":
+        return "账号额度"
+    return "用量趋势" if trend else "用量报告"
 
 
 def _plugin_data_dir() -> Path:
@@ -101,6 +131,9 @@ class UsageLens(Star):
                 max(0, _config_int(config, "cache_ttl_hours", DEFAULT_CACHE_TTL_HOURS))
             ),
         )
+        # QQ 素材引用缓存：同一张图只上传一次，之后反复用同一个 qqbot-media:// 链接。
+        self.media_cache = MediaCache(_plugin_data_dir().parent / MEDIA_CACHE_FILE)
+
         # 渲染依赖 Pillow 与中文字体，两者都可能在精简系统上缺失。
         # 先探一次，缺了就整场走文字，避免每次命令都抛异常刷日志。
         self._render_available = self._probe_render()
@@ -377,13 +410,72 @@ class UsageLens(Star):
         ):
             yield result
 
+    def _should_use_markdown(self, event) -> bool:
+        """判断这次该不该用 markdown 卡片输出。
+
+        判定顺序：显式配置 markdown -> 用；显式配置 image/text -> 不用；
+        auto（默认）-> 看平台是否原生支持 markdown。
+        做成 auto 而不是「检测到就强制」，是因为 platform_meta.name 只反映适配器
+        类型，不代表这个机器人真开通了 markdown 权限——留个开关能覆盖。
+        """
+
+        mode = _config_str(self.config, "output_mode", "auto").strip().lower()
+        if mode == "markdown":
+            return True
+        if mode in {"image", "text"}:
+            return False
+        try:
+            platform_name = str(event.get_platform_name() or "").strip().lower()
+        except Exception:  # noqa: BLE001 - 老版本事件对象可能没有这个方法
+            return False
+        return platform_name in MARKDOWN_PLATFORMS
+
+    async def _markdown_image(self, event, kind: str, facts, trend: bool = False) -> str | None:
+        """渲染图片并上传到素材库，返回可内联进 markdown 的图片语法。
+
+        任何一步失败都返回 None，由调用方退回文字。
+        """
+
+        if not self._render_available:
+            return None
+        if not _config_bool(self.config, "markdown_image", True):
+            return None
+        try:
+            path = await self._render_cached(kind, facts, trend=trend)
+            if path is None:
+                return None
+            png = await asyncio.to_thread(path.read_bytes)
+            url = await upload_image(event, png, self.media_cache)
+            if not url:
+                logger.warning(
+                    f"{LOG_PREFIX} 素材上传失败，本次退回文字输出（图片模式仍可用）"
+                )
+                return None
+            width, height = _png_size(png)
+            return image_markdown(url, width, height, alt=_markdown_alt(kind, trend))
+        except Exception:  # noqa: BLE001 - 图发不出去就退回文字，不能让命令失败
+            logger.debug(f"{LOG_PREFIX} markdown 内联图片失败，退回文字输出", exc_info=True)
+            return None
+
     async def _deliver(self, event, kind: str, facts, text: str, trend: bool = False):
         """图片优先，失败或关闭时回退文字。
 
         用户永远拿得到结果：渲染出错只影响「有没有图」，不影响「有没有答案」。
+        支持 markdown 的平台（QQ 官方机器人）走内联图片，客户端按原尺寸展开，
+        比图片附件缩略图大得多。
         """
 
-        wants_image = _config_str(self.config, "output_mode", "image").strip().lower() != "text"
+        mode = _config_str(self.config, "output_mode", "auto").strip().lower()
+        if self._should_use_markdown(event):
+            markdown = await self._markdown_image(event, kind, facts, trend=trend)
+            if markdown:
+                yield event.plain_result(markdown).use_markdown(True)
+                return
+            # 内联图片失败：仍然用 markdown 通道发文字，排版比纯文本好看。
+            yield event.plain_result(f"**{_markdown_alt(kind, trend)}**\n\n{text}").use_markdown(True)
+            return
+
+        wants_image = mode != "text"
         if wants_image and self._render_available:
             path = await self._render_cached(kind, facts, trend=trend)
             if path is not None:

@@ -11,7 +11,7 @@
 
 </div>
 
-> **项目状态：自用为主。** 功能可用，30 个单元测试覆盖，但接口与图片版式仍可能随 Magpie 上游调整。不建议依赖在关键业务上。
+> **项目状态：自用为主。** 功能可用，36 个单元测试覆盖，但接口与图片版式仍可能随 Magpie 上游调整。不建议依赖在关键业务上。
 
 在 AstrBot 里查 Magpie 网关的消耗与余额。结果默认渲染成图片发到聊天，也可以在管理面板打开图形看板。
 
@@ -106,7 +106,8 @@ pip install -r astrbot_plugin_usage_lens/requirements.txt
 | `magpie_url` | string | `http://127.0.0.1:3425` | 网关根地址，不带 `/v1` |
 | `magpie_api_key` | string | `magpie` | 网关密钥，面板遮罩显示 |
 | `timeout_seconds` | int | `15` | 请求超时秒数 |
-| `output_mode` | string | `image` | `image` 出图，`text` 纯文本 |
+| `output_mode` | string | `auto` | `auto` 按平台判断，`image` 出图，`text` 纯文本，`markdown` 发卡片 |
+| `markdown_image` | bool | `true` | markdown 卡片里内联图片；上传失败自动退回文字 |
 | `image_cache` | bool | `true` | 内容未变化时复用上次的图片 |
 | `cache_max_mb` | int | `32` | 缓存上限，按最久未使用淘汰；`0` 不限制 |
 | `cache_ttl_hours` | int | `168` | 缓存有效期；`0` 不过期 |
@@ -123,12 +124,14 @@ flowchart LR
     C --> D{内容指纹}
     D -- 命中 --> E[复用上次 PNG]
     D -- 未命中 --> F[渲染并缓存]
-    E --> G[发送]
+    E --> G{平台判断}
     F --> G
+    G -- QQ 官方 --> I[上传素材并内联进 markdown]
+    G -- 其他平台 --> J[发图片]
     C --> H[文本报告]
 ```
 
-**文字与图片读同一份推导结果**。数值、比例、倒计时只计算一次，所以不会出现图上 37%、文字 72% 的情况。文本输出与上游逐字一致。
+**文字与图片读同一份推导结果**。数值、比例、倒计时只计算一次，所以不会出现图上 37%、文字 72% 的情况。文本输出与上游逐字一致。QQ 官方机器人会把图上传到素材库、内联进 markdown 卡片，避免被压成缩略图。
 
 缓存命中率、费用口径、自然日与额度窗口的计算方式见 [docs/METRICS.md](docs/METRICS.md)。
 

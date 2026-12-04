@@ -2,6 +2,22 @@
 
 本项目是 [lrony22/astrbot_plugin_usage_lens](https://github.com/lrony22/astrbot_plugin_usage_lens) 的 fork，从上游 v0.1.1 分叉。以下是分叉之后的变更。
 
+## 0.3.0 - 2026-12-04
+
+QQ 官方机器人上改发 markdown 卡片，图片按原尺寸内联展开，不再是被压成缩略图的附件。
+
+**升级注意**：`output_mode` 的默认值从 `image` 改成 `auto`。行为变化只发生在 QQ 官方机器人上——原本发图片附件，现在发 markdown 卡片；其他平台仍发图片，不受影响。想锁定旧行为，把 `output_mode` 设成 `image` 即可。
+
+### 新增
+
+- QQ 官方机器人（`qq_official`）自动改发 markdown 卡片。直接发图片附件时客户端只显示缩略图，很小；写进 markdown 的图片可以按原尺寸展开。
+- 新增 `markdown_image` 开关（默认开）。开启后 markdown 卡片内联渲染好的图片，走 QQ 素材库上传后拿 `qqbot-media://` 引用；上传失败自动退回文字 markdown，命令不会失败。
+- `output_mode` 增加 `auto` 与 `markdown` 两档，共四档：`auto`（默认，按平台判断）、`image`、`text`、`markdown`（任何平台都发卡片）。
+- 素材按图片内容 MD5 缓存，同一张图只上传一次。上传后自动清理更早的旧素材，素材库稳定占用 3 张，不会撞 QQ 的 100 张上限；撞上限时会先清理再重试一次。清理只针对本插件上传的素材，不碰其他插件的。
+
+### 变更
+
+- `output_mode` 默认值由 `image` 改为 `auto`。非 QQ 官方平台的表现与之前完全一致。
 ## 0.2.0 - 2026-12-01
 
 聊天里查用量和额度，现在默认返回图片而不是一屏文字。数据没变时会复用上次渲染好的图，不会每次重画。
