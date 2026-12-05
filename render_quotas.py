@@ -5,6 +5,8 @@
 
 剩余比例越低，进度条越红 —— 这是这张图最需要被一眼看到的信息。
 行距全部用 fonts.line_height 实测，改字号不会压行。
+
+图上不画标题、不画查询时刻：第一张卡片就是上边界，四边留白统一为 MARGIN_X。
 """
 
 from __future__ import annotations
@@ -25,7 +27,6 @@ from .canvas import (
     INK_MUTED,
     INK_SOFT,
     MARGIN_X,
-    MIN_HEIGHT,
     OK,
     SOFT_BG,
     WARN,
@@ -40,8 +41,9 @@ from .canvas import (
 )
 from .insight import QuotaAccountView, QuotaFacts, QuotaWindowView
 
-HEADER_TOP = 44
-INNER_W = CANVAS_W - MARGIN_X * 2 - CARD_PAD * 2
+# rounded_rectangle 的右端点算在墨迹里，右边界因此比左边界内收 1px。
+CARD_RIGHT = CANVAS_W - MARGIN_X - 1
+INNER_W = CARD_RIGHT - MARGIN_X - CARD_PAD * 2
 
 # 窗口名 + 进度条 + 重置行，三段都要留够；最后再补一段行间距，
 # 否则上一个窗口的倒计时会紧贴下一个窗口的名字。
@@ -137,7 +139,7 @@ def _draw_account(
     """画一张账号卡片。"""
 
     x0 = MARGIN_X
-    x1 = CANVAS_W - MARGIN_X
+    x1 = CARD_RIGHT
     painter.rect(
         (x0, y, x1, y + height), fill=CARD_BG, outline=CARD_BORDER, radius=CARD_RADIUS
     )
@@ -225,33 +227,23 @@ def render_quotas(facts: QuotaFacts, *, scale: int = 2) -> bytes:
     scale = max(1, int(scale))
     fonts = FontSet(scale)
 
-    header_h = HEADER_TOP - fonts.title_ink_offset
-    header_h += fonts.line_height(fonts.title, spacing=1.06)
-    header_h += fonts.line_height(fonts.subtitle, spacing=1.3)
-    header_h += fonts.line_height(fonts.tiny, spacing=1.7) + CARD_GAP + 6
-
     heights = [_account_height(fonts, account) for account in facts.accounts]
     body_h = sum(heights) + CARD_GAP * max(0, len(heights) - 1)
-    notice_h = fonts.line_height(fonts.body, spacing=1.6) if facts.notice else 0
+    notice_line = fonts.line_height(fonts.body, spacing=1.6)
 
-    logical_h = int(max(MIN_HEIGHT, header_h + body_h + notice_h + 24))
+    # 底边量到最后一行字的字墨为止，四边留白才都等于 MARGIN_X。
+    bottom_ink = MARGIN_X + body_h
+    if facts.notice:
+        bottom_ink += fonts.ink_bottom(facts.notice, fonts.body)
+    logical_h = int(bottom_ink) + 1 + MARGIN_X
 
     image = background(CANVAS_W * scale, logical_h * scale)
     painter = _Painter(image, scale)
 
-    y = HEADER_TOP - fonts.title_ink_offset
-    painter.text((MARGIN_X, y), "账号额度", fonts.title, INK)
-    y += fonts.line_height(fonts.title, spacing=1.06)
-    painter.text((MARGIN_X, y), facts.summary, fonts.subtitle, INK_SOFT)
-    y += fonts.line_height(fonts.subtitle, spacing=1.3)
-    painter.text((MARGIN_X, y), facts.queried_at, fonts.tiny, INK_FAINT)
-    y += fonts.line_height(fonts.tiny, spacing=1.7)
-    painter.line((MARGIN_X, y), (CANVAS_W - MARGIN_X, y), DIVIDER, 2)
-    y += CARD_GAP + 6
-
+    y = float(MARGIN_X)
     if facts.notice:
         painter.text((MARGIN_X, y), facts.notice, fonts.body, INK_MUTED)
-        y += notice_h
+        y += notice_line
 
     for account, height in zip(facts.accounts, heights):
         _draw_account(painter, fonts, account, y, height)

@@ -22,7 +22,7 @@ from .insight import QuotaFacts, UsageFacts
 FILE_SUFFIX = ".png"
 
 # 改了排版或配色就把它加一，旧缓存自然失效，不用手动清目录。
-STYLE_VERSION = 1
+STYLE_VERSION = 2
 
 
 class ImageCache:

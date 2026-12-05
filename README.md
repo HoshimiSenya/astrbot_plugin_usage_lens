@@ -11,13 +11,13 @@
 
 </div>
 
-> **项目状态：自用为主。** 功能可用，36 个单元测试覆盖，但接口与图片版式仍可能随 Magpie 上游调整。不建议依赖在关键业务上。
+> **项目状态：自用为主。** 功能可用，40 个单元测试覆盖，但接口与图片版式仍可能随 Magpie 上游调整。不建议依赖在关键业务上。
 
 在 AstrBot 里查 Magpie 网关的消耗与余额。结果默认渲染成图片发到聊天，也可以在管理面板打开图形看板。
 
 <div align="center">
 
-<img src="https://cdn.jsdelivr.net/gh/HoshimiSenya/astrbot_plugin_usage_lens@main/docs/preview.png" alt="用量报告">
+<img src="https://cdn.jsdelivr.net/gh/HoshimiSenya/astrbot_plugin_usage_lens@main/docs/preview.png?v=0.3.1" alt="用量报告">
 
 </div>
 
@@ -133,6 +133,8 @@ flowchart LR
 
 **文字与图片读同一份推导结果**。数值、比例、倒计时只计算一次，所以不会出现图上 37%、文字 72% 的情况。文本输出与上游逐字一致。QQ 官方机器人会把图上传到素材库、内联进 markdown 卡片，避免被压成缩略图。
 
+图片本身只留数据：不画标题、作用域、统计时段、查询时刻，也不留插件署名，第一张卡片就是上边界，四边留白一致。想确认这段时间的统计口径，看同一句命令的文字报告即可。
+
 缓存命中率、费用口径、自然日与额度窗口的计算方式见 [docs/METRICS.md](docs/METRICS.md)。
 
 ## 安全与隐私
@@ -174,13 +176,15 @@ Magpie 对单个账号读取失败时会把该账号标记出来，不影响其�
 python -m unittest discover -s astrbot_plugin_usage_lens/tests -t .
 ```
 
-30 个用例，覆盖图片渲染、趋势图、空状态、缓存命中与失效、额度窗口语义，以及图片优先与文本回退的分发逻辑。测试用最小 AstrBot 桩，不需要真实宿主环境。
+40 个用例，覆盖图片渲染、趋势图、空状态、四边留白、缓存命中与失效、额度窗口语义，以及图片优先与文本回退的分发逻辑。测试用最小 AstrBot 桩，不需要真实宿主环境。
 
 重新生成 README 预览图：
 
 ```bash
 python -m astrbot_plugin_usage_lens.tests.sample_render
 ```
+
+改完预览图记得把上方图片地址里的 `?v=` 加一（当前 `0.3.1`）。jsdelivr 与 GitHub 的图片代理都按完整 URL 缓存，路径不变的话会继续显示旧图，跟文件里是不是新的无关。
 
 ## 许可证
 

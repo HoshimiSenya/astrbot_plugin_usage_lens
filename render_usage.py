@@ -1,14 +1,16 @@
 """把用量报告画成一张竖版长图。
 
 画什么由 insight.UsageFacts 决定，这里只负责版面：
-标题区 → 四个关键指标 → Token 构成条 →（趋势或模型排行）。
+四个关键指标 → Token 构成条 →（趋势或模型排行）→ 口径说明。
 
-两条排版纪律：
+三条排版纪律：
 1. 所有行距都用 fonts.line_height 实测，不写死像素 —— 改字号不会压行；
-2. 每块都返回自己的结束 y，画布高度由实际内容决定，底部不会留一片空白。
+2. 每块都返回自己的结束 y，画布高度由实际内容决定，底部不会留一片空白；
+3. 四边留白统一为 MARGIN_X，图上不画标题也不画署名（插件名、作用域、
+   查询时段都不上图），第一张卡片就是图片的上边界。
 
-注意：图片里不放任何署名式页脚（插件名、渲染时刻之类），
-底部只放数据本身的口径说明。
+「缓存状态未知的输入已从命中率分母中排除」这类推导口径只留在文字报告里：
+它是给读代码的人看的旁注，画进图里等于在图上写注释。
 """
 
 from __future__ import annotations
@@ -22,12 +24,12 @@ from .canvas import (
     CARD_PAD,
     CARD_RADIUS,
     DIVIDER,
+    F_METRIC,
     INK,
     INK_FAINT,
     INK_MUTED,
     INK_SOFT,
     MARGIN_X,
-    MIN_HEIGHT,
     SOFT_BG,
     TOKEN_COLORS,
     WARN,
@@ -38,13 +40,15 @@ from .canvas import (
     ellipsize,
     finalize,
 )
-from .insight import UsageFacts
+from .insight import CACHE_UNKNOWN_NOTE, UsageFacts
 
-HEADER_TOP = 44
-INNER_W = CANVAS_W - MARGIN_X * 2 - CARD_PAD * 2
+# rounded_rectangle 的右端点算在墨迹里，所以右边界比左边界内收 1px，
+# 否则右边留白会比左边少 1px。
+CARD_RIGHT = CANVAS_W - MARGIN_X - 1
+INNER_W = CARD_RIGHT - MARGIN_X - CARD_PAD * 2
 
 METRIC_GAP = 16
-METRIC_H = 126
+METRIC_PAD = 20
 ROW_H = 76
 
 TOKEN_LABELS = {
@@ -55,14 +59,22 @@ TOKEN_LABELS = {
 }
 
 
-def _section(painter: _Painter, title: str, fonts: FontSet, y: float) -> float:
-    """画分区标题（小色块 + 加粗标题），返回下一段内容的起始 y。"""
+def _metric_height(fonts: FontSet) -> float:
+    """指标卡高度：上下内边距相等 + 小标题 + 大数字。"""
 
-    band = fonts.line_height(fonts.section)
-    mid = y + band / 2
-    painter.rect((MARGIN_X, mid - 7, MARGIN_X + 14, mid + 7), fill=ACCENT, radius=4)
-    painter.text((MARGIN_X + 26, mid), title, fonts.section, INK, anchor="lm")
-    return y + band + 12
+    return (
+        METRIC_PAD * 2
+        + fonts.line_height(fonts.label, spacing=1.15)
+        + 6
+        + fonts.line_height(fonts.metric, spacing=1.1)
+    )
+
+
+
+def _image_notes(facts: UsageFacts) -> list[str]:
+    """图上要画的口径说明：命中率分母那句只留在文字报告里。"""
+
+    return [note for note in facts.notes if note != CACHE_UNKNOWN_NOTE]
 
 
 def _metric_card(
@@ -71,32 +83,30 @@ def _metric_card(
     x: float,
     y: float,
     width: float,
+    height: float,
     label: str,
     value: str,
-    hint: str = "",
     accent: tuple[int, int, int] = INK,
 ) -> None:
-    """画一张指标卡：小标题 + 大数字 + 可选补充说明。
+    """画一张指标卡：小标题 + 大数字。
 
-    三段自下而上钉位置：补充说明贴卡片底边，大数字贴说明上方，
-    小标题贴卡片顶边 —— 这样即使大数字换行也不会和任何一段压在一起。
+    卡上只留这两段：数字下面的补充说明要么重复主数字（完整值、读取量），
+    要么在解释口径，挤在卡片底部还要和数字抢高度。
     """
 
     painter.rect(
-        (x, y, x + width, y + METRIC_H),
+        (x, y, x + width, y + height),
         fill=CARD_BG,
         outline=CARD_BORDER,
         radius=CARD_RADIUS,
     )
-    pad = 20
-    cursor = y + pad
-    painter.text((x + pad, cursor), label, fonts.label, INK_MUTED)
-    cursor += fonts.line_height(fonts.label, spacing=1.15) + 6
+    painter.text((x + METRIC_PAD, y + METRIC_PAD), label, fonts.label, INK_MUTED)
+    cursor = y + METRIC_PAD + fonts.line_height(fonts.label, spacing=1.15) + 6
 
     # 大数字放不下就先缩字号再省略，绝不让它越过卡片右边缘。
     value_size = fonts.metric
     value_text = value
-    limit = width - pad * 2
+    limit = width - METRIC_PAD * 2
     for shrink in (0, 4, 10):
         if shrink:
             value_size = fonts.sized(F_METRIC - shrink, bold=True)
@@ -105,16 +115,7 @@ def _metric_card(
     else:
         value_text = ellipsize(fonts, value_text, value_size, limit)
 
-    painter.text((x + pad, cursor), value_text, value_size, accent)
-    cursor += fonts.line_height(value_size, spacing=1.1) + 2
-
-    if hint:
-        painter.text(
-            (x + pad, cursor),
-            ellipsize(fonts, hint, fonts.tiny, limit),
-            fonts.tiny,
-            INK_FAINT,
-        )
+    painter.text((x + METRIC_PAD, cursor), value_text, value_size, accent)
 
 
 def _composition_height(fonts: FontSet) -> float:
@@ -153,7 +154,7 @@ def _composition_card(painter: _Painter, fonts: FontSet, y: float, facts: UsageF
     card_h = _composition_height(fonts)
 
     painter.rect(
-        (MARGIN_X, y, CANVAS_W - MARGIN_X, y + card_h),
+        (MARGIN_X, y, CARD_RIGHT, y + card_h),
         fill=CARD_BG,
         outline=CARD_BORDER,
         radius=CARD_RADIUS,
@@ -217,7 +218,7 @@ def _ranking_card(painter: _Painter, fonts: FontSet, y: float, facts: UsageFacts
     card_h = _ranking_height(fonts, len(models))
 
     painter.rect(
-        (MARGIN_X, y, CANVAS_W - MARGIN_X, y + card_h),
+        (MARGIN_X, y, CARD_RIGHT, y + card_h),
         fill=CARD_BG,
         outline=CARD_BORDER,
         radius=CARD_RADIUS,
@@ -228,7 +229,7 @@ def _ranking_card(painter: _Painter, fonts: FontSet, y: float, facts: UsageFacts
 
     peak = max((model.bucket.tokens_with_cache for model in models), default=0) or 1
     text_x = MARGIN_X + CARD_PAD
-    right = CANVAS_W - MARGIN_X - CARD_PAD
+    right = CARD_RIGHT - CARD_PAD
     cursor = y + 26 + title_h + 14
 
     detail_h = fonts.line_height(fonts.tiny)
@@ -282,7 +283,7 @@ def _trend_card(painter: _Painter, fonts: FontSet, y: float, facts: UsageFacts) 
     card_h = _trend_height(fonts)
 
     painter.rect(
-        (MARGIN_X, y, CANVAS_W - MARGIN_X, y + card_h),
+        (MARGIN_X, y, CARD_RIGHT, y + card_h),
         fill=CARD_BG,
         outline=CARD_BORDER,
         radius=CARD_RADIUS,
@@ -294,7 +295,7 @@ def _trend_card(painter: _Painter, fonts: FontSet, y: float, facts: UsageFacts) 
     plot_top = y + 26 + title_h + 18
     plot_bottom = plot_top + plot_h
     left = MARGIN_X + CARD_PAD + 64
-    right = CANVAS_W - MARGIN_X - CARD_PAD
+    right = CARD_RIGHT - CARD_PAD
 
     peak = max((day.bucket.tokens_with_cache for day in days), default=0) or 1
     ceiling = peak * 1.10
@@ -389,89 +390,61 @@ def render_usage(facts: UsageFacts, *, trend: bool = False, scale: int = 2) -> b
     scale = max(1, int(scale))
     fonts = FontSet(scale)
     totals = facts.totals
-
-    # 先算总高再建画布：裁切一张按最小高度创建的图，超出部分会变成黑边。
-    header_h = HEADER_TOP - fonts.title_ink_offset + fonts.line_height(fonts.title, spacing=1.06)
-    header_h += fonts.line_height(fonts.subtitle, spacing=1.3)
-    header_h += fonts.line_height(fonts.tiny, spacing=1.7) + CARD_GAP + 6
+    metric_h = _metric_height(fonts)
 
     if trend:
-        body_h = _trend_height(fonts) + CARD_GAP
+        body_h = _trend_height(fonts) if facts.daily else 0.0
     else:
-        rows = len(facts.models[:6])
-        body_h = (_ranking_height(fonts, rows) + CARD_GAP) if rows else 0
+        body_h = _ranking_height(fonts, len(facts.models[:6])) if facts.models else 0.0
 
-    notes_h = 0.0
-    if facts.notes:
-        notes_h = fonts.line_height(fonts.tiny, spacing=1.45) * len(facts.notes) + 4
+    notes = _image_notes(facts)
+    note_line = fonts.line_height(fonts.tiny, spacing=1.45)
 
-    logical_h = int(
-        max(
-            MIN_HEIGHT,
-            header_h
-            + METRIC_H * 2
-            + METRIC_GAP
-            + CARD_GAP
-            + _composition_height(fonts)
-            + CARD_GAP
-            + body_h
-            + notes_h
-            + 18,
-        )
-    )
+    # 到「最后一张卡片的底边」为止，不含它下面的间距：
+    # 那段间距是卡片之间用的，没有口径说明时不该算进底部留白。
+    stack_h = metric_h * 2 + METRIC_GAP + CARD_GAP + _composition_height(fonts)
+    if body_h:
+        stack_h += CARD_GAP + body_h
+
+    # 底边量到最后一行的字墨为止，四边留白才都等于 MARGIN_X。
+    # 高度必须先算好再建画布：建小了裁切会留黑边。
+    bottom_ink = MARGIN_X + stack_h
+    if notes:
+        bottom_ink += CARD_GAP + note_line * (len(notes) - 1) + fonts.ink_bottom(notes[-1], fonts.tiny)
+    logical_h = int(bottom_ink) + 1 + MARGIN_X
 
     image = background(CANVAS_W * scale, logical_h * scale)
     painter = _Painter(image, scale)
 
-    # ── 标题区 ──
-    y = HEADER_TOP - fonts.title_ink_offset
-    painter.text((MARGIN_X, y), "用量透镜", fonts.title, INK)
-    y += fonts.line_height(fonts.title, spacing=1.06)
-    painter.text((MARGIN_X, y), facts.scope, fonts.subtitle, INK_SOFT)
-    y += fonts.line_height(fonts.subtitle, spacing=1.3)
-    painter.text((MARGIN_X, y), facts.period, fonts.tiny, INK_FAINT)
-    y += fonts.line_height(fonts.tiny, spacing=1.7)
-    painter.line((MARGIN_X, y), (CANVAS_W - MARGIN_X, y), DIVIDER, 2)
-    y += CARD_GAP + 6
+    y = float(MARGIN_X)
 
     # ── 四个关键指标 ──
-    card_w = (CANVAS_W - MARGIN_X * 2 - METRIC_GAP) / 2
+    card_w = (CARD_RIGHT - MARGIN_X - METRIC_GAP) / 2
     metrics = [
-        (
-            "调用次数",
-            f"{totals.runs:,}",
-            f"未定价 {totals.unpriced_runs:,} 次" if totals.unpriced_runs else "",
-            INK,
-        ),
-        (
-            "含缓存总 Token",
-            _compact(totals.tokens_with_cache),
-            f"完整值 {totals.tokens_with_cache:,}",
-            INK,
-        ),
-        ("缓存命中率", facts.cache_ratio_text, f"读取 {totals.input_cached:,}", ACCENT),
+        ("调用次数", f"{totals.runs:,}", INK),
+        ("含缓存总 Token", _compact(totals.tokens_with_cache), INK),
+        ("缓存命中率", facts.cache_ratio_text, ACCENT),
         (
             "费用估算",
             facts.cost_text.replace("USD ", "$") if totals.priced_runs else "无已定价数据",
-            facts.cost_label,
             WARN if totals.priced_runs else INK_MUTED,
         ),
     ]
-    for index, (label, value, hint, accent) in enumerate(metrics):
+    for index, (label, value, accent) in enumerate(metrics):
         column = index % 2
         row = index // 2
         _metric_card(
             painter,
             fonts,
             MARGIN_X + column * (card_w + METRIC_GAP),
-            y + row * (METRIC_H + METRIC_GAP),
+            y + row * (metric_h + METRIC_GAP),
             card_w,
+            metric_h,
             label,
             value,
-            hint,
             accent,
         )
-    y += METRIC_H * 2 + METRIC_GAP + CARD_GAP
+    y += metric_h * 2 + METRIC_GAP + CARD_GAP
 
     # ── Token 构成 ──
     y = _composition_card(painter, fonts, y, facts)
@@ -480,9 +453,8 @@ def render_usage(facts: UsageFacts, *, trend: bool = False, scale: int = 2) -> b
     y = _trend_card(painter, fonts, y, facts) if trend else _ranking_card(painter, fonts, y, facts)
 
     # ── 口径说明（不含插件名与时间，只是数据本身的解释）──
-    if facts.notes:
-        for note in facts.notes:
-            painter.text((MARGIN_X, y), note, fonts.tiny, INK_FAINT)
-            y += fonts.line_height(fonts.tiny, spacing=1.45)
+    for note in notes:
+        painter.text((MARGIN_X, y), note, fonts.tiny, INK_FAINT)
+        y += note_line
 
     return finalize(image, CANVAS_W, logical_h)

@@ -181,6 +181,10 @@ def _bucket(item: dict) -> TokenBucket:
     )
 
 
+# 命中率口径旁注。文字报告要说明分母怎么来的，图片不放这句。
+CACHE_UNKNOWN_NOTE = "缓存状态未知的输入已从命中率分母中排除。"
+
+
 def usage_facts(report: dict) -> UsageFacts:
     """把 collect_usage 的返回值推导成展示事实。"""
 
@@ -195,7 +199,7 @@ def usage_facts(report: dict) -> UsageFacts:
     if totals.unpriced_runs:
         facts.notes.append(f"Magpie 未定价：{totals.unpriced_runs:,} 次调用。")
     if totals.cache_unknown:
-        facts.notes.append("缓存状态未知的输入已从命中率分母中排除。")
+        facts.notes.append(CACHE_UNKNOWN_NOTE)
     if not totals.runs:
         facts.notes.append("Magpie 本时段暂无用量记录。")
 

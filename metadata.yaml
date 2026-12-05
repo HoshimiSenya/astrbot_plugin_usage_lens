@@ -2,7 +2,7 @@ name: astrbot_plugin_usage_lens
 display_name: 用量透镜 Usage Lens
 desc: Magpie 用量与账号额度看板，用量和额度可渲染成图片；QQ 官方机器人自动改用 markdown 卡片内联大图，支持文本回退、缓存命中率、费用趋势与模型明细。
 short_desc: 把 Magpie 的用量与账号额度渲染成图片或 markdown 卡片，内容未变化时复用缓存，失败回退文本。
-version: v0.3.0
+version: v0.3.1
 author: lrony22
 astrbot_version: ">=4.29.4,<5"
 repo: https://github.com/HoshimiSenya/astrbot_plugin_usage_lens

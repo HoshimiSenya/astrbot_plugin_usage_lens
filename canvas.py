@@ -25,7 +25,6 @@ CARD_GAP = 18
 CARD_PAD = 26
 CARD_RADIUS = 18
 SECTION_GAP = 30
-MIN_HEIGHT = 320
 
 # 配色：浅色渐变底 + 白卡片，对比度够高又不刺眼。
 BG_TOP = (238, 242, 248)
@@ -279,6 +278,25 @@ class FontSet:
             return (ascent + descent) * spacing / max(1, self.scale)
         ratio = _line_ratio(getattr(font, "path", ""))
         return (size / max(1, self.scale)) * ratio * spacing
+
+    def ink_bottom(self, text: str, font) -> float:
+        """一行字墨迹底端相对行顶的偏移（逻辑像素）。
+
+        画布底边要跟左右留白对齐，就得知道最后一行字画到哪儿为止：
+        行高里含了字身用不到的 descent，按行高收边会多出几像素白。
+        同样按参考字号量比例，换倍数不抖动。
+        """
+
+        path = getattr(font, "path", "")
+        size = getattr(font, "size", None)
+        if not text or not path or not size:
+            return self.line_height(font) * 0.8
+        try:
+            probe = load_font(path, _REFERENCE_SIZE)
+            ratio = probe.getbbox(text)[3] / _REFERENCE_SIZE
+        except Exception:  # noqa: BLE001 - 量不出来时退回行高的八成
+            return self.line_height(font) * 0.8
+        return max(0.0, float(ratio)) * (size / max(1, self.scale))
 
     def sized(self, size: int, *, bold: bool = False):
         """按指定逻辑字号临时加载一款字重，用于内容过长时的缩字号。"""
